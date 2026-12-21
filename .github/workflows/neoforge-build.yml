@@ -14,9 +14,12 @@ jobs:
   neoforge:
     name: NeoForge 21.1.268 / Java 21
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,6 +29,7 @@ jobs:
           gradle-version: '8.14.3'
       - run: gradle --no-daemon clean build
       - run: python3 ci/amnesiac-storage-smoke.py
+      - run: python3 ci/protective-smoke.py
       - name: Stage one tested alpha JAR
         shell: bash
         run: |
