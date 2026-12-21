@@ -1,0 +1,22 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+[[mods]]
+modId="worldcycle"
+version="0.1.0-alpha.1"
+displayName="The Cycle of Existence"
+description="Live overworld terrain cycles for The Worlds We Fled."
+[[mixins]]
+config="worldcycle.mixins.json"
+[[dependencies.worldcycle]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.268,21.2)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.worldcycle]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+ordering="NONE"
+side="BOTH"

@@ -1,0 +1,83 @@
+name: Cycle of Existence build
+on:
+  workflow_dispatch:
+    inputs:
+      publish_alpha:
+        description: Publish an alpha prerelease only if this run passes CI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  neoforge:
+    name: NeoForge 21.1.268 / Java 21
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - run: gradle --no-daemon clean build
+      - run: python3 ci/amnesiac-storage-smoke.py
+      - name: Stage one tested alpha JAR
+        shell: bash
+        run: |
+          shopt -s nullglob
+          jars=(build/libs/the-cycle-of-existence-*.jar)
+          [[ ${#jars[@]} -eq 1 ]] || { echo "Expected exactly one binary JAR"; exit 1; }
+          base=${jars[0]##*/}
+          [[ "$base" =~ ^the-cycle-of-existence-[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+\.jar$ ]]
+          mkdir release-stage
+          cp -- "${jars[0]}" release-stage/
+          printf '%s\n' "$GITHUB_SHA" > release-stage/tested-revision.txt
+          (cd release-stage && sha256sum -- "$base" > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cycle-of-existence-${{ github.sha }}
+          path: release-stage/
+          if-no-files-found: error
+
+  publish:
+    name: Publish alpha prerelease
+    if: inputs.publish_alpha
+    needs: neoforge
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: cycle-of-existence-alpha-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cycle-of-existence-${{ github.sha }}
+          path: release-stage
+      - name: Verify exact tested revision and publish prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release-stage
+          [[ "$(cat tested-revision.txt)" == "$GITHUB_SHA" ]]
+          sha256sum --check SHA256SUMS
+          shopt -s nullglob
+          jars=(the-cycle-of-existence-*.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          [[ "${jars[0]}" =~ ^the-cycle-of-existence-([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)\.jar$ ]]
+          version=${BASH_REMATCH[1]}
+          tag="v$version"
+          if ! gh api -X POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA"; then
+            echo "Tag creation failed; proceeding only if the existing tag points at this exact commit."
+          fi
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          gh release create "$tag" "${jars[0]}" SHA256SUMS tested-revision.txt \
+            --verify-tag --prerelease --title "The Cycle of Existence $version" \
+            --notes "Alpha built and passed the configured CI gate at $GITHUB_SHA. Live Amnesiac rollover and pack integration are not certified by this gate."

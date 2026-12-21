@@ -1,0 +1,26 @@
+# Put a copy named worldcycle.properties in the TEST world's root.
+enabled=false
+# progressive | random | protective
+# The reserved amnesiac value is not implemented by the persistent engine.
+mode=protective
+# Minimum uninterrupted age since a mutation; then queue incremental restoration.
+progressiveQuietMinutes=15
+# Stable percentage of chunks chosen when mode=random. 0=none, 100=all.
+randomCyclicPercent=20
+randomSalt=436123523503
+# Protective scans incrementally then commits one chunk in one tick. Above this cap, it refuses to start that chunk.
+protectiveFlashMaxWrites=4096
+intervalMinutes=1440
+blocksPerTick=4096
+chunksCheckedPerTick=128
+# Zero disables automatic FLUSH barriers; safely replay until manual /save-all flush.
+flushAfterChunks=8
+donorWorld=/absolute/path/to/isolated-generated-donor
+donorLevelSha256=
+# Unpublished boxes are masked. Coordinates are inclusive and must not overlap.
+# protected.city=-64,60,-64,63,71,63
+
+# Lethal cycles are opt-in. Known unmanaged recovery mods block the entire reset.
+lethalCycle=false
+# Successful block-use actions qualify for this short window; mining uses live server state.
+lethalUseWindowTicks=2

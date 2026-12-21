@@ -1,0 +1,41 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+}
+group = 'com.oniimediaworks'
+version = '0.1.0-alpha.1'
+base { archivesName = 'the-cycle-of-existence' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+neoForge {
+    version = '21.1.268'
+    runs {
+        server {
+            server()
+            if (project.hasProperty('cycleSmokeDir')) {
+                gameDirectory = project.file(project.property('cycleSmokeDir'))
+                programArgument('--nogui')
+            }
+        }
+    }
+    mods { worldcycle { sourceSet sourceSets.main } }
+}
+
+tasks.register('journalReplayTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks journal epoch preservation, crash replay, and corruption detection.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    mainClass = 'com.oniimediaworks.worldcycle.JournalReplayTest'
+}
+tasks.named('check') { dependsOn 'journalReplayTest' }
+
+tasks.register('amnesiacEpochPolicyTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks volatile epoch timing, pin buffers, retention, and generation lease safety.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    mainClass = 'com.oniimediaworks.worldcycle.AmnesiacEpochPolicyTest'
+}
+tasks.named('check') { dependsOn 'amnesiacEpochPolicyTest' }

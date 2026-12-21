@@ -1,0 +1,4 @@
+# Copy into the selected isolated save root as worldcycle-amnesiac.properties.
+# Only worldcycle:amnesiac can use these settings.
+liveRollovers=false
+chaotic=false

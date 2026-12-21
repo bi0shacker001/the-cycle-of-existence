@@ -1,0 +1,24 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.oniimediaworks.worldcycle.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "LevelChunkMixin",
+    "BlockEntityMixin",
+    "ServerSaveMixin",
+    "ChunkSendMixin",
+    "InteractionMixin",
+    "MiningAccess",
+    "AmnesiacRegionMixin",
+    "AmnesiacChunkMapMixin",
+    "AmnesiacIoWorkerMixin",
+    "AmnesiacGenerationMixin",
+    "AmnesiacSeedMixin",
+    "AmnesiacGeneratorStateMixin",
+    "AmnesiacEdgeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
