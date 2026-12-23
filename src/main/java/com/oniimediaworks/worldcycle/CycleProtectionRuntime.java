@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -18,6 +19,7 @@ import net.minecraft.world.level.storage.LevelResource;
 final class CycleProtectionRuntime {
  private static volatile Binding binding;
  private static volatile boolean failed;
+ private static final ReentrantReadWriteLock publication=new ReentrantReadWriteLock();
  private record Binding(MinecraftServer server,ServerLevel world,ProtectionRegistryStore store){}
  private static Path data(ServerLevel level){return level.getServer().getWorldPath(LevelResource.ROOT).resolve("worldcycle");}
  private static void requireServerThread(ServerLevel level)throws IOException{
@@ -60,7 +62,14 @@ final class CycleProtectionRuntime {
    binding=new Binding(level.getServer(),level,ProtectionRegistryStore.open(file,recorded));
   }catch(IOException|RuntimeException e){failed=true;throw e;}
  }
- static synchronized Snapshot reserve(ServerLevel level,String activeRules,Collection<Chunk> additions)throws IOException{
+ static Snapshot reserve(ServerLevel level,String activeRules,Collection<Chunk> additions)throws IOException{
+  // Never block the server thread waiting for generation workers (they may
+  // need server-thread work). Extension retries at an ordinary safe tick.
+  var lock=publication.writeLock();
+  if(!lock.tryLock())throw new IOException("Cycle protection publication busy; retry before authoring");
+  try{return reserveLocked(level,activeRules,additions);}finally{lock.unlock();}
+ }
+ private static synchronized Snapshot reserveLocked(ServerLevel level,String activeRules,Collection<Chunk> additions)throws IOException{
   requireServerThread(level);
   if(activeRules==null||!activeRules.matches("[0-9a-f]{64}"))throw new IOException("actual WWL rules SHA required");
   Settings settings=Settings.read(level.getServer().getWorldPath(LevelResource.ROOT).resolve("worldcycle.properties"));
@@ -77,6 +86,18 @@ final class CycleProtectionRuntime {
    return binding.store().extend(additions);
   }catch(IOException|RuntimeException e){failed=true;throw e;}
  }
+ static WorldCycle.ProtectionLease acquire(ServerLevel level,String activeRules)throws IOException{
+  var lock=publication.readLock();
+  if(!lock.tryLock())throw new IOException("Cycle authority extension busy");
+  try{
+   Binding b=binding;
+   if(failed||b==null||b.world()!=level||level.dimension()!=Level.OVERWORLD||level.getSeed()!=b.store().snapshot().identity().seed())
+    throw new IOException("no matching active Cycle protection world");
+   var s=b.store().snapshot();
+   if(!s.identity().rulesSha256().equals(activeRules))throw new IOException("active WWL rules mismatch");
+   return new WorldCycle.ProtectionLease(s.exportRuntimeJson(),lock);
+  }catch(IOException|RuntimeException e){lock.unlock();throw e;}
+ }
  static Snapshot snapshot(ServerLevel level,String activeRules)throws IOException{
   requireServerThread(level);Binding b=binding;
   if(failed||b==null||b.world()!=level)throw new IOException("no active persistent Cycle authority");
@@ -92,7 +113,12 @@ final class CycleProtectionRuntime {
   try{return b.store().snapshot().isProtectedChunk(p.x,p.z);}
   catch(IllegalStateException e){failed=true;return true;}
  }
- static synchronized void close(MinecraftServer server)throws IOException{
+ static void close(MinecraftServer server)throws IOException{
+  var lock=publication.writeLock();
+  if(!lock.tryLock())throw new IOException("Cycle protection still leased by generation worker; close after workers stop");
+  try{closeLocked(server);}finally{lock.unlock();}
+ }
+ private static synchronized void closeLocked(MinecraftServer server)throws IOException{
   if(binding!=null&&binding.server()==server){
    try{binding.store().close();}finally{binding=null;failed=false;}
   }else if(binding==null)failed=false;

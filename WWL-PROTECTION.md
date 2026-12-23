@@ -37,3 +37,11 @@ negative chunk and adjacent unprotected reset, chest preservation, restart
 and legacy box coexistence. Not a production deploy. Actual dynamic generator
 call and native wall/trail emission are still companion-engine integration
 work; not advertised as a complete playable feature before these tests.
+
+The native worker can call `WorldCycle.acquireProtectedChunkLease(world,rules)`
+and hold its immutable `activeSnapshotJson()` through each physical generation
+or publication commit. Close on the acquiring thread. Registry extension takes
+a nonblocking write lock: if another worker has a lease, the server-thread
+caller must retry at a safe tick before authoring, avoiding server-thread
+deadlock. This is consistency across actual active state, not a generation
+certificate. No cross-world lease, no implicit mask removal.

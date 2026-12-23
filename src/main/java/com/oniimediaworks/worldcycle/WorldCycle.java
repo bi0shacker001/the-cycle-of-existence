@@ -135,6 +135,19 @@ public final class WorldCycle {
         return reserveProtectedChunks(world,activeRulesSha256,chunks);
     }
 
+    /** Thread-confined immutable read lease for actual native publication.
+     * Acquire and close on the same generation worker; extensions use a
+     * nonblocking write lock so the server thread cannot deadlock. */
+    public static final class ProtectionLease implements AutoCloseable {
+        private final String snapshot; private final java.util.concurrent.locks.Lock lock; private boolean closed;
+        ProtectionLease(String snapshot,java.util.concurrent.locks.Lock lock){this.snapshot=snapshot;this.lock=lock;}
+        public String activeSnapshotJson(){if(closed)throw new IllegalStateException("closed Cycle lease");return snapshot;}
+        @Override public void close(){if(!closed){lock.unlock();closed=true;}}
+    }
+    public static ProtectionLease acquireProtectedChunkLease(ServerLevel world,String activeRulesSha256) throws IOException {
+        return CycleProtectionRuntime.acquire(world,activeRulesSha256);
+    }
+
     public static String protectedChunkSnapshot(ServerLevel world,String activeRulesSha256) throws IOException {
         return CycleProtectionRuntime.snapshot(world,activeRulesSha256).exportRuntimeJson();
     }
