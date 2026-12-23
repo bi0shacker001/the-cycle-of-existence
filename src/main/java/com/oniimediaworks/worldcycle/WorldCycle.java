@@ -1,6 +1,7 @@
 package com.oniimediaworks.worldcycle;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.oniimediaworks.wwlprotection.ChunkProtectionAuthority;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.*;
@@ -66,6 +67,7 @@ public final class WorldCycle {
                 LOG.error("Amnesiac requires a separate non-persistent world implementation; refusing persistent reset.");
                 return;
             }
+            CycleProtectionRuntime.loadExisting(server.overworld());
             current = new Engine(server,settings,root);
         } catch (Exception e) {
             LOG.error("The Cycle of Existence could not initialize; no terrain will be changed.",e);
@@ -80,6 +82,7 @@ public final class WorldCycle {
             e.reader.shutdownNow();
             try { e.journal.close(); } catch (IOException failure) { LOG.error("Could not close cycle journal",failure); }
         }
+        try { CycleProtectionRuntime.close(event.getServer()); } catch (IOException failure) { LOG.error("Could not close Cycle protection registry",failure); }
     }
 
     private void tick(ServerTickEvent.Pre event) {
@@ -106,6 +109,34 @@ public final class WorldCycle {
         }
         Engine e = current;
         if (e != null && e.lethal != null && e.server.isSameThread()) e.lethal.joining(event);
+    }
+
+    /** Trusted WWL generator API; call on actual Overworld server thread
+     * before authoring any reserved chunks. Chunk set is monotonic, exact,
+     * and persisted before returning exported authority JSON. */
+    public static String reserveProtectedChunks(ServerLevel world,String activeRulesSha256,
+                Collection<ChunkProtectionAuthority.Chunk> additions) throws IOException {
+        Engine e=current;
+        if(e!=null&&e.world==world&&e.applying!=null)
+            throw new IOException("cannot change Cycle authority inside reset callback");
+        var snapshot=CycleProtectionRuntime.reserve(world,activeRulesSha256,additions);
+        if(e!=null&&e.world==world){
+            try{e.pruneProtected();}catch(IOException failure){e.pause(failure);throw failure;}
+        }
+        return snapshot.exportRuntimeJson();
+    }
+
+    /** Loader-neutral bridge for cross-module calls without a shared Java
+     * Chunk record dependency. Values are native ChunkPos.toLong keys. */
+    public static String reserveProtectedChunkKeys(ServerLevel world,String activeRulesSha256,long[] keys) throws IOException {
+        if(keys.length>1_000_000)throw new IOException("protection chunk cap exceeded");
+        var chunks=new ArrayList<ChunkProtectionAuthority.Chunk>(keys.length);
+        for(long key:keys){ChunkPos p=new ChunkPos(key);chunks.add(new ChunkProtectionAuthority.Chunk(p.x,p.z));}
+        return reserveProtectedChunks(world,activeRulesSha256,chunks);
+    }
+
+    public static String protectedChunkSnapshot(ServerLevel world,String activeRulesSha256) throws IOException {
+        return CycleProtectionRuntime.snapshot(world,activeRulesSha256).exportRuntimeJson();
     }
 
     public static void usedBlock(ServerPlayer player,Level level,BlockPos pos) {
@@ -140,7 +171,7 @@ public final class WorldCycle {
     public static boolean holdNewClientSend(Level level,long key) {
         Engine e = current;
         if (e == null || level != e.world || e.paused || e.terrain == null || e.lethalBlocker != null ||
-            !e.server.isSameThread() || !e.journal.pending.contains(key) ||
+            !e.server.isSameThread() || e.areas.wholeChunk(key) || !e.journal.pending.contains(key) ||
             e.needsFlush.contains(key) || e.retryAfter.containsKey(key)) return false;
         e.sendPriority.add(key);
         return true;
@@ -263,6 +294,7 @@ public final class WorldCycle {
             journal = new Journal(data.resolve("dirty.wal"));
             try {
                 bindMode(data);
+                pruneProtected();
                 roundRobin.addAll(journal.pending);
                 if (settings.mode() == CycleMode.PROGRESSIVE) journal.dirty.forEach(this::scheduleQuiet);
                 else if (journal.lastCycle == 0) journal.cadence(openedAt);
@@ -295,10 +327,11 @@ public final class WorldCycle {
         }
 
         boolean selected(long key) {
-            return settings.mode().includes(world.getSeed(),settings.randomSalt(),key,settings.randomPercent());
+            return !areas.wholeChunk(key) && settings.mode().includes(world.getSeed(),settings.randomSalt(),key,settings.randomPercent());
         }
 
         private void scheduleQuiet(long key) {
+            if(areas.wholeChunk(key))return;
             Due old = dueByKey.remove(key);
             if (old != null) due.remove(old);
             if (!journal.pending.contains(key)) {
@@ -310,10 +343,11 @@ public final class WorldCycle {
         }
 
         synchronized void queueLoaded(long key) {
-            if (terrain != null && !paused && journal.pending.contains(key)) justLoaded.offer(key);
+            if (terrain != null && !paused && !areas.wholeChunk(key) && journal.pending.contains(key)) justLoaded.offer(key);
         }
 
         synchronized void mark(long key) {
+            if(areas.wholeChunk(key))return;
             // Journal before the write. If I/O fails, disable resets (world gameplay continues).
             Work running = active;
             if (running != null && running.key == key && settings.mode() == CycleMode.PROTECTIVE) running.revision.incrementAndGet();
@@ -324,9 +358,26 @@ public final class WorldCycle {
             } catch (IOException e) { pause(e); }
         }
 
+        // Existing WAL operation semantics: clear protected pending and
+        // dirty entries without donor writes. Protection is already durable;
+        // crashes between ACK/QUEUE/ACK safely repeat this cleanup on startup.
+        synchronized void pruneProtected() throws IOException {
+            CycleProtectionRuntime.requireHealthy();
+            var keys=new HashSet<Long>(journal.pending);keys.addAll(journal.dirty);
+            for(long key:keys)if(areas.wholeChunk(key)){
+                CycleProtectionRuntime.requireHealthy();
+                if(active!=null&&active.key==key)active=null;
+                journal.ack(key);
+                if(journal.queue(key))journal.ack(key);
+                needsFlush.remove(key);retryAfter.remove(key);sendPriority.remove(key);
+                Due old=dueByKey.remove(key);if(old!=null)due.remove(old);
+            }
+        }
+
         synchronized void begin() throws IOException {
             long now = System.currentTimeMillis();
             try {
+                pruneProtected();
                 switch (settings.mode()) {
                     case PROGRESSIVE -> { admitQuiet(now); return; }
                     case RANDOM -> journal.selectiveCycle(now,this::selected);
@@ -344,7 +395,7 @@ public final class WorldCycle {
             for (int n=0; n<4 && !due.isEmpty() && due.first().at()<=now; n++) {
                 Due first = due.pollFirst();
                 dueByKey.remove(first.key());
-                if (journal.queue(first.key())) roundRobin.offer(first.key());
+                if (!areas.wholeChunk(first.key()) && journal.queue(first.key())) roundRobin.offer(first.key());
             }
         }
 
@@ -368,8 +419,9 @@ public final class WorldCycle {
 
         void tick() {
             if (paused || terrain == null || lethalBlocker != null) return;
-            if (lethal != null) lethal.tick();
             try {
+                CycleProtectionRuntime.requireHealthy();
+                if (lethal != null) lethal.tick();
                 long now = System.currentTimeMillis();
                 if (settings.mode() == CycleMode.PROGRESSIVE) admitQuiet(now);
                 else if (now >= nextCycle) begin();
@@ -377,14 +429,14 @@ public final class WorldCycle {
                     try {
                         Terrain.ChunkImage image = reading.join();
                         LevelChunk live = loaded(readingKey);
-                        if (live != null) active = new Work(readingKey,live,image);
+                        if (live != null && !areas.wholeChunk(readingKey)) active = new Work(readingKey,live,image);
                     } catch (CompletionException x) {
                         retryAfter.put(readingKey,now + 60_000);
                         LOG.warn("World Cycle donor chunk {} blocked: {}",new ChunkPos(readingKey),x.getCause().toString());
                     } finally { reading = null; }
                 }
                 if (active != null) {
-                    if (loaded(active.key) != active.chunk) active = null;
+                    if (areas.wholeChunk(active.key) || loaded(active.key) != active.chunk) active = null;
                     else {
                         try {
                             if (active.advance(settings.blocksPerTick())) {
@@ -426,7 +478,7 @@ public final class WorldCycle {
                     if (key == null) return;
                     if (journal.pending.contains(key)) roundRobin.offer(key);
                 }
-                if (!journal.pending.contains(key) || needsFlush.contains(key) ||
+                if (areas.wholeChunk(key) || !journal.pending.contains(key) || needsFlush.contains(key) ||
                     retryAfter.getOrDefault(key,0L)>now || loaded(key)==null) continue;
                 retryAfter.remove(key);
                 readingKey = key;
@@ -521,6 +573,7 @@ public final class WorldCycle {
             }
 
             private void applyCell(BlockState state,List<ServerPlayer> players,Map<Long,List<ItemEntity>> ground) throws IOException {
+                if(areas.masked(position))return;
                 BlockState old = chunk.getBlockState(position);
                 boolean lethalCell = lethal != null && !areas.masked(position);
                 applying = position.immutable();

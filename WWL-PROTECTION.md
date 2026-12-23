@@ -1,0 +1,39 @@
+# WWL permanent whole-chunk protection (feature branch)
+Actual persistent Overworld Cycle resets load the existing durable registry
+before constructing the Engine. Legacy protected cuboids remain compatible;
+whole chunks are an additional exact mask, not a reinterpretation of cuboids
+or the Amnesiac player-pin region. Missing/mismatched/corrupt protected registry
+fails closed; rule migration is explicit. No default live config changed.
+
+Trusted WWL loader integration, on actual Overworld server thread:
+- derive the normal whole-city planning footprint and Cycle protected extent
+  from actual seed and settings, before any authored native writes;
+- call `WorldCycle.reserveProtectedChunkKeys(ServerLevel,String,long[])`
+  using the active shared rules SHA and explicit native ChunkPos.toLong keys
+  of the authorized region. No fixed prebuilt fixture, radius inference or
+  certificate. It loads/creates a persistent world UUID, checks loaded world's
+  actual seed and build height, persists monotonic chunk additions before
+  returning the current snapshot JSON. It refuses disabled/Amnesiac mode.
+- `WorldCycle.protectedChunkSnapshot(ServerLevel,String)` returns same
+  current identity/rules/revision exact mask before publication. Changes
+  trigger ordinary consistency replan, not an external approval gate.
+
+At engine startup, load checks independently persisted per-world UID and actual
+seed. The recorded rules identity remains authoritative for already-protected
+chunks; a new rules digest cannot silently remove or reinterpret those chunks.
+Before generation, generator must present current shared rules SHA. On changing
+rules, explicit migration is necessary.
+
+Persistent Cycle donor comparison, direct write/neighbor callback guard,
+tracking, loaded-chunk send gating and scheduling all read the same mask.
+Newly permanent-protected outstanding dirty and pending journal entries use
+existing ACK/QUEUE/ACK sequence after the registry is persisted. Restart
+retries cleanup if interrupted rather than re-authorizing reset. No WAL format
+change. Failed registry health prevents journal pruning and terrain reset.
+
+Hosted CI compiles NeoForge and Java 21, tests registry persistence and
+identity, and uses disposable actual server smoke to test loaded protected
+negative chunk and adjacent unprotected reset, chest preservation, restart
+and legacy box coexistence. Not a production deploy. Actual dynamic generator
+call and native wall/trail emission are still companion-engine integration
+work; not advertised as a complete playable feature before these tests.

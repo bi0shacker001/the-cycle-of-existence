@@ -12,11 +12,13 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 final class ProtectedAreas {
     private final Path directory;
+    private final ServerLevel level;
     private final Map<String, Box> boxes;
     private final Map<String, Terrain.Palette> published = new HashMap<>();
 
     ProtectedAreas(Path directory, Map<String,Box> boxes, ServerLevel level) throws IOException {
         this.directory = directory;
+        this.level = level;
         this.boxes = boxes;
         for (var entry : boxes.entrySet()) {
             Box b = entry.getValue();
@@ -30,7 +32,8 @@ final class ProtectedAreas {
 
     private Path filename(String name,String kind) { return directory.resolve(name + "." + kind + ".nbt"); }
 
-    boolean masked(BlockPos pos) { return boxes.values().stream().anyMatch(box -> box.contains(pos)); }
+    boolean masked(BlockPos pos) { return wholeChunk(new net.minecraft.world.level.ChunkPos(pos).toLong()) || boxes.values().stream().anyMatch(box -> box.contains(pos)); }
+    boolean wholeChunk(long key) { return CycleProtectionRuntime.protectedChunk(level,key); }
 
     BlockState baseline(BlockPos pos) {
         for (var entry : boxes.entrySet()) if (entry.getValue().contains(pos)) {

@@ -39,3 +39,14 @@ tasks.register('amnesiacEpochPolicyTest', JavaExec) {
     mainClass = 'com.oniimediaworks.worldcycle.AmnesiacEpochPolicyTest'
 }
 tasks.named('check') { dependsOn 'amnesiacEpochPolicyTest' }
+
+['ChunkProtectionAuthorityTest','ProtectionRegistryStoreTest'].each { className ->
+    tasks.register(className.uncapitalize(), JavaExec) {
+        group = 'verification'
+        dependsOn testClasses
+        classpath = sourceSets.test.runtimeClasspath
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        mainClass = "com.oniimediaworks.wwlprotection.${className}"
+    }
+    tasks.named('check') { dependsOn className.uncapitalize() }
+}

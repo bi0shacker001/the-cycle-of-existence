@@ -1,5 +1,7 @@
 name: Cycle of Existence build
 on:
+  push:
+    branches: [feature/wwl-chunk-protection]
   workflow_dispatch:
     inputs:
       publish_alpha:
