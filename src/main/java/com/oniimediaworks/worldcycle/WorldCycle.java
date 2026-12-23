@@ -111,6 +111,21 @@ public final class WorldCycle {
         if (e != null && e.lethal != null && e.server.isSameThread()) e.lethal.joining(event);
     }
 
+    /** Fresh seed planner proposes actual city/wall/terrain chunk envelope.
+     * Cycle resolves configured exterior padding and returns planning-only
+     * mask. No region is persisted until successful same-run adoption. */
+    public static int startupProtectionPaddingBlocks(MinecraftServer server,String activeRulesSha256) throws IOException {
+        return CycleProtectionRuntime.startupPadding(server,activeRulesSha256);
+    }
+    public static String proposeStartupProtection(MinecraftServer server,String activeRulesSha256,int[] geometryChunkBounds) throws IOException {
+        if(current!=null)throw new IOException("startup protection proposal requires pre-level planning");
+        return CycleProtectionRuntime.proposeStartup(server,activeRulesSha256,geometryChunkBounds).exportProposalJson();
+    }
+    public static String adoptStartupProtection(MinecraftServer server,String activeRulesSha256,String proposalDigest) throws IOException {
+        if(current!=null)throw new IOException("startup protection adoption requires pre-level planning");
+        return CycleProtectionRuntime.adoptStartup(server,activeRulesSha256,proposalDigest).exportRuntimeJson();
+    }
+
     /** Pre-level NeoForge/Youer startup. Native server world data and
      * LevelStem provide actual seed/height, Cycle rules supply exact region.
      * Existing registry binds same physical world when ServerLevel loads. */

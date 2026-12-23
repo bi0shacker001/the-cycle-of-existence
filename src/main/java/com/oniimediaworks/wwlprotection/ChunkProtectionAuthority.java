@@ -44,6 +44,11 @@ public final class ChunkProtectionAuthority {
    try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(semanticJson().getBytes(StandardCharsets.UTF_8)));}
    catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
   }
+  /** Tentative geometry planning only. Cannot authorize native writes. */
+  public String exportProposalJson(){
+   String s=semanticJson().stripTrailing();
+   return s.substring(0,s.length()-1)+",\"authority_status\":\"proposed-runtime\",\"cycle_region_revision_sha256\":\""+revisionSha256()+"\"}\n";
+  }
   /** Active server adapter only; caller must bind current world and rules. */
   public String exportRuntimeJson(){
    String s=semanticJson().stripTrailing();

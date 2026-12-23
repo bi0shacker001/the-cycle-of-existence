@@ -58,3 +58,22 @@ exploration land. No configured region and no existing registry is refused.
 Later actual ServerLevel join checks actual server/seed/height and binds
 the same store. Native workers can lease the exact same snapshot before
 the persistent reset engine starts. Existing masks are never shrunk.
+
+## Automatic fresh city region transaction
+Normal new-world planning uses Cycle's `wwlProtectionExteriorBlocks` rule
+(default 128, valid range 100–1024; rounded upward to whole chunks). This is
+the actual configured Cycle-owned padding, not a path generator's guessed
+radius. `startupProtectionPaddingBlocks(server,rules)` exposes it only for
+native survey coverage; exact ownership is still resolved by Cycle.
+`proposeStartupProtection(server,rules,geometryChunkBounds)` consumes exact
+same-run city terrain + wall + gate/bridge footprint bounds in native chunk
+coordinates. It returns a **proposed-runtime**, planning-only snapshot.
+The proposal is held in memory; rejected candidates do not create registry
+files or permanent chunks. The native loader calls
+`adoptStartupProtection(server,rules,proposalDigest)` only after successful
+same-run geometry/native preflight. Cycle validates its own pending proposal,
+unchanged policy, actual world/rules identity, and base registry revision, then
+durably persists the exact monotonic chunk set before returning an
+**active-runtime** snapshot with identical semantic digest. No native writes
+are permitted on proposed status. The explicit rectangle configuration is
+an operator/test override, not a prerequisite for automatic generation.

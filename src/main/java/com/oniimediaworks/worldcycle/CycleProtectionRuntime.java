@@ -21,6 +21,9 @@ import net.minecraft.world.level.storage.LevelResource;
 final class CycleProtectionRuntime {
  private static volatile Binding binding;
  private static volatile boolean failed;
+ private static Proposal pending;
+ private record Proposal(MinecraftServer server,Snapshot snapshot,int paddingBlocks,long baseRevision){}
+
  private static final ReentrantReadWriteLock publication=new ReentrantReadWriteLock();
  private record Binding(MinecraftServer server,ServerLevel world,ProtectionRegistryStore store){}
  private static Path data(ServerLevel level){return level.getServer().getWorldPath(LevelResource.ROOT).resolve("worldcycle");}
@@ -29,14 +32,15 @@ final class CycleProtectionRuntime {
      ||level.getMinBuildHeight()!=-64||level.getMaxBuildHeight()!=320)
    throw new IOException("authority requires actual 1.21.1 Overworld server thread");
  }
- private static UUID identity(Path dir,boolean existing)throws IOException{
+ private static UUID identity(Path dir,boolean existing)throws IOException{return identity(dir,existing,null);}
+ private static UUID identity(Path dir,boolean existing,UUID requested)throws IOException{
   Path marker=dir.resolve("authority-world-id");
   if(Files.exists(marker)){
    try{return UUID.fromString(Files.readString(marker).strip());}
    catch(IllegalArgumentException e){throw new IOException("invalid persistent Cycle world identity",e);}
   }
   if(existing)throw new IOException("missing persistent world identity for existing registry");
-  UUID id=UUID.randomUUID();Path temp=Files.createTempFile(dir,"authority-world-id-",".tmp");
+  UUID id=requested==null?UUID.randomUUID():requested;Path temp=Files.createTempFile(dir,"authority-world-id-",".tmp");
   try{
    Files.writeString(temp,id+"\n");try(var ch=FileChannel.open(temp,StandardOpenOption.WRITE)){ch.force(true);}
    Files.move(temp,marker,StandardCopyOption.ATOMIC_MOVE);
@@ -66,6 +70,88 @@ final class CycleProtectionRuntime {
    binding=new Binding(level.getServer(),level,ProtectionRegistryStore.open(file,recorded));
   }catch(IOException|RuntimeException e){failed=true;throw e;}
  }
+ static int configuredPadding(Path config)throws IOException{
+  Properties props=new Properties();if(Files.exists(config))try(var in=Files.newInputStream(config)){props.load(in);}
+  int blocks=Integer.parseInt(props.getProperty("wwlProtectionExteriorBlocks","128").trim());
+  if(blocks<100||blocks>1024)throw new IOException("wwlProtectionExteriorBlocks must be 100..1024");
+  return blocks;
+ }
+ static SortedSet<Chunk> envelope(int[] b,int paddingBlocks)throws IOException{
+  if(b.length!=4||b[0]>b[1]||b[2]>b[3]||paddingBlocks<100||paddingBlocks>1024)
+   throw new IOException("invalid actual planned chunk envelope/padding");
+  int p=(paddingBlocks+15)/16;
+  long x=(long)b[0]-p,X=(long)b[1]+p,z=(long)b[2]-p,Z=(long)b[3]+p;
+  if(x<-1_875_000||X>1_875_000||z<-1_875_000||Z>1_875_000||
+        (X-x+1)*(Z-z+1)>1_000_000)throw new IOException("proposed region exceeds world or registry limit");
+  var out=new TreeSet<Chunk>();for(int a=(int)x;a<=X;a++)for(int c=(int)z;c<=Z;c++)out.add(new Chunk(a,c));return out;
+ }
+ private static Path requireStartup(MinecraftServer server,String rules)throws IOException{
+  if(!server.isSameThread()||rules==null||!rules.matches("[0-9a-f]{64}"))
+   throw new IOException("actual WWL rules and server startup thread required");
+  var dim=server.registryAccess().registryOrThrow(Registries.LEVEL_STEM).getOrThrow(LevelStem.OVERWORLD).type().value();
+  if(dim.minY()!=-64||dim.height()!=384)throw new IOException("unqualified Overworld build height");
+  Path root=server.getWorldPath(LevelResource.ROOT);
+  Settings settings=Settings.read(root.resolve("worldcycle.properties"));
+  if(!settings.enabled()||settings.mode()==CycleMode.AMNESIAC)throw new IOException("persistent Cycle disabled");
+  requireHealthy();return root;
+ }
+ static int startupPadding(MinecraftServer server,String activeRules)throws IOException{return configuredPadding(requireStartup(server,activeRules).resolve("worldcycle.properties"));}
+ static synchronized Snapshot proposeStartup(MinecraftServer server,String activeRules,int[] actualGeometryBounds)throws IOException{
+  Path root=requireStartup(server,activeRules),dir=root.resolve("worldcycle"),file=dir.resolve("protected-chunks.bin");
+  if(!configuredRegions(root.resolve("worldcycle.properties")).isEmpty())
+   throw new IOException("explicit region override cannot be combined with automatic starting-city envelope");
+  int padding=configuredPadding(root.resolve("worldcycle.properties"));
+  long seed=server.getWorldData().worldGenOptions().seed();
+  Snapshot before=null;
+  if(binding!=null){
+   if(binding.server()!=server)throw new IOException("wrong Cycle server");
+   before=binding.store().snapshot();
+  }else if(Files.exists(file)){
+   UUID uid=identity(dir,true);Identity id=new Identity(uid,seed,"minecraft:overworld",activeRules,-64,319);
+   binding=new Binding(server,null,ProtectionRegistryStore.open(file,id));before=binding.store().snapshot();
+  }else if(Files.exists(dir.resolve("authority-world-id")))throw new IOException("missing persisted Cycle registry");
+  Identity id=before==null?new Identity(pending!=null&&pending.server()==server?pending.snapshot().identity().worldUid():UUID.randomUUID(),seed,"minecraft:overworld",activeRules,-64,319):before.identity();
+  if(id.seed()!=seed||!id.rulesSha256().equals(activeRules))throw new IOException("Cycle proposal identity/rules mismatch");
+  var union=new TreeSet<>(envelope(actualGeometryBounds,padding));
+  long base=before==null?0:before.revision();
+  if(before!=null)union.addAll(before.protectedChunks());
+  if(union.size()>1_000_000)throw new IOException("proposed permanent region too large");
+  long rev=before!=null&&union.equals(before.protectedChunks())?base:Math.addExact(base,1);
+  Snapshot candidate=new Snapshot(id,rev,union);
+  pending=new Proposal(server,candidate,padding,base);
+  return candidate;
+ }
+ static Snapshot adoptStartup(MinecraftServer server,String rules,String proposalDigest)throws IOException{
+  var lock=publication.writeLock();if(!lock.tryLock())throw new IOException("Cycle publication busy");
+  boolean persistenceAttempted=false;
+  try{
+   synchronized(CycleProtectionRuntime.class){
+    Path root=requireStartup(server,rules),dir=root.resolve("worldcycle"),file=dir.resolve("protected-chunks.bin");
+    Proposal p=pending;
+    if(p==null||p.server()!=server||!p.snapshot().identity().rulesSha256().equals(rules)||
+       !p.snapshot().revisionSha256().equals(proposalDigest)||
+       p.paddingBlocks()!=configuredPadding(root.resolve("worldcycle.properties")))
+      throw new IOException("no matching current Cycle proposal; replan");
+    if(!configuredRegions(root.resolve("worldcycle.properties")).isEmpty())
+      throw new IOException("Cycle explicit region policy appeared during planning");
+    if(binding==null){
+     if(p.baseRevision()!=0||Files.exists(file)||Files.exists(dir.resolve("authority-world-id")))
+      throw new IOException("Cycle ownership changed before adoption");
+     persistenceAttempted=true;Files.createDirectories(dir);
+     UUID uid=identity(dir,false,p.snapshot().identity().worldUid());
+     if(!uid.equals(p.snapshot().identity().worldUid()))throw new IOException("Cycle UID changed during proposal");
+     binding=new Binding(server,null,ProtectionRegistryStore.open(file,p.snapshot().identity()));
+    }
+    Snapshot before=binding.store().snapshot();
+    if(before.revision()!=p.baseRevision()||!before.identity().equals(p.snapshot().identity())||
+       !p.snapshot().protectedChunks().containsAll(before.protectedChunks()))throw new IOException("Cycle protection changed before adoption");
+    persistenceAttempted=true;Snapshot adopted=binding.store().extend(p.snapshot().protectedChunks());
+    if(!adopted.revisionSha256().equals(proposalDigest))throw new IOException("adopted Cycle mask differs from proposal");
+    pending=null;return adopted;
+   }
+  }catch(IOException|RuntimeException e){if(persistenceAttempted)failed=true;throw e;}finally{lock.unlock();}
+ }
+
  static Snapshot reserveStartup(MinecraftServer server,String activeRules)throws IOException{
   if(!server.isSameThread()||activeRules==null||!activeRules.matches("[0-9a-f]{64}"))
    throw new IOException("actual WWL rules and server startup thread required");
@@ -174,6 +260,7 @@ final class CycleProtectionRuntime {
   try{closeLocked(server);}finally{lock.unlock();}
  }
  private static synchronized void closeLocked(MinecraftServer server)throws IOException{
+  if(pending!=null&&pending.server()==server)pending=null;
   if(binding!=null&&binding.server()==server){
    try{binding.store().close();}finally{binding=null;failed=false;}
   }else if(binding==null)failed=false;

@@ -50,3 +50,11 @@ tasks.named('check') { dependsOn 'amnesiacEpochPolicyTest' }
     }
     tasks.named('check') { dependsOn className.uncapitalize() }
 }
+tasks.register('cycleEnvelopePolicyTest', JavaExec) {
+    group = 'verification'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    mainClass = 'com.oniimediaworks.worldcycle.CycleEnvelopePolicyTest'
+}
+tasks.named('check') { dependsOn 'cycleEnvelopePolicyTest' }
