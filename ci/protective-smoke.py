@@ -134,7 +134,7 @@ def test(base):
           f"donorWorld={donor_root.resolve()}\ndonorLevelSha256={donor_hash}\n")
     native_registry_fixture(target/"world")
     with server(target, "baseline") as (ask, log):
-        assert "donorReady=true" in log.read_text(errors="replace")
+        await_check(lambda: log.read_text(errors="replace")[-16000:],lambda text:"donorReady=true" in text,60,"Cycle engine startup")
         load(ask, "overworld", radius=2)
         load(ask, "the_nether")
         check(ask, block(ask, "overworld", EXTERIOR, "air"), "passed")
@@ -142,7 +142,7 @@ def test(base):
         check(ask, "worldcycle status", "Mode=PROTECTIVE")
     shutil.copytree(target, pristine)
     with server(target, "protective") as (ask, log):
-        assert "donorReady=true" in log.read_text(errors="replace")
+        await_check(lambda: log.read_text(errors="replace")[-16000:],lambda text:"donorReady=true" in text,60,"Cycle engine startup")
         load(ask, "overworld", radius=2)
         load(ask, "the_nether")
         check(ask, in_dim("overworld", f"setblock {CITY} minecraft:gold_block"), "changed")
