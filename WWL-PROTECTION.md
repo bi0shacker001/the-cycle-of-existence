@@ -45,3 +45,16 @@ a nonblocking write lock: if another worker has a lease, the server-thread
 caller must retry at a safe tick before authoring, avoiding server-thread
 deadlock. This is consistency across actual active state, not a generation
 certificate. No cross-world lease, no implicit mask removal.
+
+Youer plans before ServerLevel creation. On actual `ServerAboutToStartEvent`,
+call `WorldCycle.reserveConfiguredStartupProtection(MinecraftServer,rules)`.
+It derives the seed from the actual server WorldData and height from actual
+Overworld LevelStem. It loads the existing durable registry or persists the
+explicit Cycle-owned configured chunk regions. Example configuration syntax
+(not a default or arbitrary world extent): `wwlProtectedRegion.starting-city=
+cx1,cz1,cx2,cz2`, inclusive native chunk coordinates. The server operator
+or explicit Cycle region planner chooses the bounds, including suitable
+exploration land. No configured region and no existing registry is refused.
+Later actual ServerLevel join checks actual server/seed/height and binds
+the same store. Native workers can lease the exact same snapshot before
+the persistent reset engine starts. Existing masks are never shrunk.

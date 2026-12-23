@@ -111,6 +111,13 @@ public final class WorldCycle {
         if (e != null && e.lethal != null && e.server.isSameThread()) e.lethal.joining(event);
     }
 
+    /** Pre-level NeoForge/Youer startup. Native server world data and
+     * LevelStem provide actual seed/height, Cycle rules supply exact region.
+     * Existing registry binds same physical world when ServerLevel loads. */
+    public static String reserveConfiguredStartupProtection(MinecraftServer server,String activeRulesSha256) throws IOException {
+        return CycleProtectionRuntime.reserveStartup(server,activeRulesSha256).exportRuntimeJson();
+    }
+
     /** Trusted WWL generator API; call on actual Overworld server thread
      * before authoring any reserved chunks. Chunk set is monotonic, exact,
      * and persisted before returning exported authority JSON. */
